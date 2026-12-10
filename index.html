@@ -358,16 +358,18 @@ const ICON_URL = 'icon-192.png';
    "Anyone with the link — Viewer" (or published to the web).
    ════════════════════════════════════════════════════════════════════ */
 const CONFIG = {
+  SCRIPT_URL: '',           // shared server: the Apps Script web app URL (…/exec). When set, all users share one live record.
   SHEET_VEHICLES_CSV: '',   // link to the Vehicles tab
   SHEET_DRIVERS_CSV: '',    // link to the Drivers tab (optional)
-  PUBLIC_URL: '',           // where this file is hosted, e.g. https://vgu-fleetproof.netlify.app/
+  PUBLIC_URL: 'https://arunkumarmahapatra24-bot.github.io/Vehicle-Management-System/',           // where this file is hosted, e.g. https://vgu-fleetproof.netlify.app/
   BLOCKLIST: [],            // registration numbers hidden on every device, e.g. ['AP39XX1234']
   ORG: 'My Home Industries Pvt. Ltd.',
   BRAND: 'MAHA Cement',
   UNIT: 'Vizag Grinding Unit',
   DEFAULT_SITE: 'VGU'
 };
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
+const REMOTE = !!CONFIG.SCRIPT_URL;
 
 /* ── tiny helpers ── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -452,10 +454,11 @@ const S = {
 };
 function loadBlock() { S.block = new Set([...(CONFIG.BLOCKLIST || []), ...LS.get('blocklist', [])].map(normReg)); }
 loadBlock();
-function saveLocal() { LS.set('vehicles', S.local); rebuild(); }
-function saveDrivers() { LS.set('drivers', S.localDrivers); rebuild(); }
+function saveLocal() { LS.set('vehicles', S.local); rebuild(); if (REMOTE) queueDirty(); }
+function saveDrivers() { LS.set('drivers', S.localDrivers); rebuild(); if (REMOTE) queueDirty(); }
 function saveSettings() { LS.set('settings', S.settings); }
 function sheetUrl(kind) { return (kind === 'v' ? (CONFIG.SHEET_VEHICLES_CSV || S.settings.sheetVehicles) : (CONFIG.SHEET_DRIVERS_CSV || S.settings.sheetDrivers)) || ''; }
+function linked() { return REMOTE || !!(sheetUrl('v') || sheetUrl('d')); }
 function publicBase() {
   let u = CONFIG.PUBLIC_URL || S.settings.publicUrl || '';
   if (!u && /^https?:/.test(location.protocol)) u = location.origin + location.pathname;
@@ -613,6 +616,7 @@ function snapshot() {
   S.snaps = S.snaps.filter(s => s.d !== day); S.snaps.push(snap);
   S.snaps.sort((a, b) => a.d.localeCompare(b.d)); if (S.snaps.length > 800) S.snaps = S.snaps.slice(-800);
   LS.set('snapshots', S.snaps);
+  if (REMOTE && S.token) { const k = JSON.stringify(snap); if (LS.get('trendSent', '') !== k) { LS.set('trendSent', k); queue('trend', 't:' + day, snap); } }
 }
 
 /* ── CSV ── */
@@ -642,12 +646,13 @@ const VCOL = {
   nextService: ['nextservicedue', 'nextservice', 'nextservicedate', 'servicedue'], nextServiceKm: ['nextservicekm', 'serviceduekm'], lastService: ['lastservice', 'lastservicedate'],
   feType: ['fetype', 'fireextinguishertype', 'extinguishertype'], feCap: ['fecapacity', 'fireextinguishercapacity', 'extinguishercapacity'],
   feSerial: ['feserial', 'feserialno', 'extinguisherserial'], feLast: ['felastinspection', 'felast', 'fireextinguisherlastinspection', 'extinguisherlastinspection'],
+  id: ['id', 'fleetproofid'], ver: ['updated'], extra: ['fleetproofdata'],
   feNext: ['fenextdue', 'fenext', 'fireextinguisherdue', 'fireextinguishernextdue', 'extinguisherdue', 'extinguishernextdue']
 };
 const DCOL = {
   name: ['name', 'drivername', 'driver'], phone: ['phone', 'mobile', 'mobileno', 'phoneno', 'contact'], lic: ['licenceno', 'licenseno', 'dlno', 'licence', 'license', 'dlnumber', 'licencenumber', 'licensenumber'],
   cat: ['category', 'class', 'cov', 'licencecategory', 'licensecategory', 'vehicleclass'], expiry: ['licenceexpiry', 'licenseexpiry', 'dlexpiry', 'validupto', 'expiry', 'validity', 'dlvalidupto'],
-  issue: ['issuedate', 'licenceissue', 'licenseissue'], dept: ['department', 'dept'], site: ['site', 'plant', 'unit'], photoUrl: ['photourl', 'photo', 'image'], vehicle: ['vehiclereg', 'vehicle', 'vehicleno', 'assignedvehicle']
+  issue: ['issuedate', 'licenceissue', 'licenseissue'], id: ['id'], ver: ['updated'], status: ['status'], dept: ['department', 'dept'], site: ['site', 'plant', 'unit'], photoUrl: ['photourl', 'photo', 'image'], vehicle: ['vehiclereg', 'vehicle', 'vehicleno', 'assignedvehicle']
 };
 function colIndex(head, map) { const h = head.map(hk); const ix = {}; for (const [k, al] of Object.entries(map)) { const i = h.findIndex(x => al.includes(x)); if (i >= 0) ix[k] = i; } return ix; }
 function certCols(head) {
@@ -681,7 +686,7 @@ function sheetToVehicles(rows) {
   const g = (r, k) => (ix[k] != null ? String(r[ix[k]] || '').trim() : '');
   return rows.slice(1).map(r => {
     const reg = g(r, 'reg'); if (!reg) return null;
-    const v = { id: 's-' + normReg(reg), reg: fmtReg(reg), type: g(r, 'type'), make: g(r, 'make'), model: g(r, 'model'), year: g(r, 'year'), dept: g(r, 'dept'), site: g(r, 'site'),
+    const v = { id: g(r, 'id') || 's-' + normReg(reg), _ver: +g(r, 'ver') || 0, reg: fmtReg(reg), type: g(r, 'type'), make: g(r, 'make'), model: g(r, 'model'), year: g(r, 'year'), dept: g(r, 'dept'), site: g(r, 'site'),
       driver: g(r, 'driver'), route: g(r, 'route'), location: g(r, 'location'), status: g(r, 'status') || 'Active', photoUrl: driveImg(g(r, 'photoUrl')), odo: g(r, 'odo'), notes: g(r, 'notes'),
       nextService: normDate(g(r, 'nextService')), nextServiceKm: g(r, 'nextServiceKm'), lastService: normDate(g(r, 'lastService')), certs: [], fe: [], fuel: [], maint: [] };
     if (/^(false|no|0)$/i.test(v.status)) v.status = 'Inactive';
@@ -690,6 +695,7 @@ function sheetToVehicles(rows) {
       if (exp || no || link) v.certs.push({ id: uid(), type: t, no, expiry: exp, issue: c.i >= 0 ? normDate(r[c.i]) : '', link });
     }
     if (g(r, 'feNext') || g(r, 'feLast') || g(r, 'feType')) v.fe.push({ id: uid(), type: g(r, 'feType'), cap: g(r, 'feCap'), serial: g(r, 'feSerial'), last: normDate(g(r, 'feLast')), next: normDate(g(r, 'feNext')) });
+    if (g(r, 'extra')) { try { const x = JSON.parse(g(r, 'extra')); v.certs.forEach(c => { if (!c.issue && x.issue && x.issue[c.type]) c.issue = x.issue[c.type]; }); if (x.fe && x.fe.length) v.fe = v.fe.concat(x.fe); if (x.locAt) v.locAt = x.locAt; } catch (e) {} }
     return v;
   }).filter(Boolean);
 }
@@ -698,7 +704,8 @@ function sheetToDrivers(rows) {
   const ix = colIndex(rows[0], DCOL); const g = (r, k) => (ix[k] != null ? String(r[ix[k]] || '').trim() : '');
   return rows.slice(1).map(r => {
     const name = g(r, 'name'), lic = g(r, 'lic'); if (!name && !lic) return null;
-    return { id: 'd-' + (normReg(lic) || hk(name)), name, phone: g(r, 'phone'), lic, cat: g(r, 'cat'), expiry: normDate(g(r, 'expiry')), issue: normDate(g(r, 'issue')), dept: g(r, 'dept'), site: g(r, 'site'), photoUrl: driveImg(g(r, 'photoUrl')), vehicle: g(r, 'vehicle') };
+    if (/^(deleted|inactive)$/i.test(g(r, 'status'))) return null;
+    return { id: g(r, 'id') || 'd-' + (normReg(lic) || hk(name)), _ver: +g(r, 'ver') || 0, name, phone: g(r, 'phone'), lic, cat: g(r, 'cat'), expiry: normDate(g(r, 'expiry')), issue: normDate(g(r, 'issue')), dept: g(r, 'dept'), site: g(r, 'site'), photoUrl: driveImg(g(r, 'photoUrl')), vehicle: g(r, 'vehicle') };
   }).filter(Boolean);
 }
 function driveImg(u) {
@@ -742,6 +749,7 @@ async function fetchCSV(u) {
   throw new Error(last);
 }
 async function syncSheet(quiet) {
+  if (REMOTE) return syncRemote(quiet);
   const vu = sheetUrl('v'), du = sheetUrl('d');
   if (!vu && !du) { S.sync = { state: 'off', msg: 'Google Sheet not linked', at: null }; paintSync(); return; }
   S.sync = { state: 'busy', msg: 'Loading Sheet…', at: S.sync.at }; paintSync();
@@ -823,11 +831,13 @@ function sha256js(ascii) { // fallback for browsers without crypto.subtle (e.g. 
   return res;
 }
 async function ensureUsers() {
+  if (REMOTE) return;
   if (S.users && S.users.length) return;
   S.users = [{ u: 'admin', name: 'Administrator', role: 'admin', dept: '', h: await sha('fp|admin|Admin@VGU1'), mustChange: true }];
   LS.set('users', S.users);
 }
 async function login(u, p, keep) {
+  if (REMOTE) return remoteLogin(u, p);
   await ensureUsers();
   const usr = S.users.find(x => x.u.toLowerCase() === String(u).toLowerCase().trim());
   if (!usr || usr.h !== await sha('fp|' + usr.u + '|' + p)) return false;
@@ -836,11 +846,12 @@ async function login(u, p, keep) {
   return true;
 }
 function restoreSession() {
+  if (REMOTE) { const s = LS.get('session', null); if (s && s.token) { S.token = s.token; S.me = Object.assign({ h: s.h }, s.user); } return; }
   let s = LS.get('session', null);
   if (!s) try { s = JSON.parse(sessionStorage.getItem('fp.session')); } catch (e) {}
   if (s && S.users) S.me = S.users.find(x => x.u === s.u) || null;
 }
-function logout() { LS.del('session'); sessionStorage.removeItem('fp.session'); S.me = null; location.hash = ''; render(); }
+function logout() { if (REMOTE) S.token = ''; LS.del('session'); sessionStorage.removeItem('fp.session'); S.me = null; location.hash = ''; render(); }
 const can = { edit: () => S.me && S.me.role === 'admin', gate: () => S.me && (S.me.role === 'admin' || S.me.role === 'gate') };
 
 /* ════════════ UI: shell, router, shared pieces ════════════ */
@@ -927,6 +938,12 @@ function paintShell(page) {
 function paintSync() {
   const c = $('#syncchip'); if (!c) return;
   const s = S.sync, ago = s.at ? timeAgo(s.at) : '';
+  if (REMOTE) {
+    const n = S.outbox.length;
+    c.className = 'syncchip ' + (s.state === 'bad' || (n && !navigator.onLine) ? 'bad' : n || s.state === 'busy' ? 'busy' : 'ok');
+    c.innerHTML = flushing ? '⟳ <span class="lbl">Saving ' + n + '…</span>' : n ? '⇡ <span class="lbl">' + n + ' change' + (n > 1 ? 's' : '') + ' waiting</span>' : s.state === 'busy' ? '⟳ <span class="lbl">Loading…</span>' : s.state === 'bad' ? '⚠ <span class="lbl">Server unreachable</span>' : '✓ <span class="lbl">Shared · ' + ago + '</span>';
+    c.title = (n ? n + ' change(s) waiting to reach the server. ' : '') + s.msg; c.classList.remove('hide'); c.onclick = () => { flush(); syncSheet(); }; return;
+  }
   c.className = 'syncchip ' + ({ ok: 'ok', bad: 'bad', busy: 'busy' }[s.state] || '');
   c.innerHTML = s.state === 'off' ? '⇅ <span class="lbl">Device only</span>' : s.state === 'busy' ? '⟳ <span class="lbl">Loading…</span>' : s.state === 'bad' ? '⚠ <span class="lbl">Sheet unreachable</span>' : '✓ <span class="lbl">Sheet · ' + ago + '</span>';
   c.title = s.msg + (s.at ? ' (last loaded ' + new Date(s.at).toLocaleString() + ')' : '');
@@ -963,8 +980,12 @@ function renderLogin() {
 }
 async function doLogin(e) {
   e.preventDefault(); const f = formData(e.target);
-  if (await login(f.u, f.p, f.k)) { afterLogin(); render(); if (S.me.mustChange) setTimeout(() => changePw(true), 300); }
-  else $('#lerr').textContent = 'Username or password is wrong.';
+  const b = e.target.querySelector('button'); b.disabled = true; $('#lerr').textContent = REMOTE ? 'Signing in…' : '';
+  try {
+    if (await login(f.u, f.p, f.k)) { $('#lerr').textContent = ''; afterLogin(); render(); if (S.me.mustChange) setTimeout(() => changePw(true), 300); }
+    else $('#lerr').textContent = 'Username or password is wrong.';
+  } catch (er) { $('#lerr').textContent = er.message + (er.code === 'net' ? '. Sign in once while online on this device first.' : ''); }
+  b.disabled = false;
 }
 
 /* ════════════ Overview ════════════ */
@@ -972,7 +993,7 @@ function pgDash() {
   const list = fleet(); const st = fleetStats(list);
   let h = banners();
   if (!list.length) return h + '<div class="card empty"><b>No vehicles yet</b>Add vehicles one by one, link your Google Sheet so every device shows the same fleet, or load demo data to look around.<div class="row">'
-    + (can.edit() ? '<button class="btn pri" onclick="editVehicle()">Add vehicle</button><a class="btn" href="#/setup">Link Google Sheet</a><button class="btn ghost" onclick="loadDemo()">Load demo data</button>' : '<span class="muted">Ask an administrator to add vehicles.</span>') + '</div></div>';
+    + (can.edit() ? '<button class="btn pri" onclick="editVehicle()">Add vehicle</button>' + (REMOTE ? '' : '<a class="btn" href="#/setup">Link Google Sheet</a><button class="btn ghost" onclick="loadDemo()">Load demo data</button>') : '<span class="muted">Ask an administrator to add vehicles.</span>') + '</div></div>';
   const seg = ['exp', 'd7', 'd15', 'd30', 'ok'].map(b => { const n = st.b[b] + (b === 'ok' ? st.b.na : 0); return n ? '<i style="width:' + (n * 100 / st.items) + '%;background:var(--' + b + ')"></i>' : ''; }).join('');
   h += '<div class="hero"><div class="scorebox"><div class="lbl">Fleet compliance' + (S.settings.site !== 'all' ? ' — ' + esc(S.settings.site) : '') + '</div><div class="big">' + (st.score == null ? '—' : st.score) + '<small>%</small></div>'
     + '<div class="meta">' + st.good + ' of ' + st.items + ' documents valid. ' + st.full + ' of ' + st.vehicles + ' vehicles fully compliant.</div><div class="bar">' + seg + '</div></div>'
@@ -993,7 +1014,7 @@ function pgDash() {
 }
 function banners() {
   let h = '';
-  if (S.sync.state === 'bad') h += '<div class="banner bad"><span>⚠</span><div class="grow"><b>Couldn’t reach the Google Sheet.</b> ' + esc(S.sync.msg) + '. ' + (S.sheet.at ? 'Showing the copy saved on this device from ' + new Date(S.sheet.at).toLocaleString() + '.' : '') + '</div><button class="btn sm" onclick="syncSheet()">Try again</button></div>';
+  if (S.sync.state === 'bad') h += '<div class="banner bad"><span>⚠</span><div class="grow"><b>Couldn’t reach the ' + (REMOTE ? 'FleetProof server' : 'Google Sheet') + '.</b> ' + esc(S.sync.msg) + '. ' + (S.sheet.at ? 'Showing the copy saved on this device from ' + new Date(S.sheet.at).toLocaleString() + '.' : '') + '</div><button class="btn sm" onclick="syncSheet()">Try again</button></div>';
   if (S.me && S.me.role === 'admin' && S.me.mustChange) h += '<div class="banner warn"><span>🔑</span><div class="grow">You’re still using the default password.</div><button class="btn sm" onclick="changePw(true)">Change password</button></div>';
   if (S.me && S.me.role === 'admin' && !publicBase()) h += '<div class="banner info"><span>▦</span><div class="grow">QR codes need the web address where this file is hosted. Until it’s set, scanning a QR code on a phone won’t open the vehicle.</div><a class="btn sm" href="#/settings">Set address</a></div>';
   return h;
@@ -1104,7 +1125,7 @@ function doBatchDept() { const d = $('#bd').value; for (const id of S.pick) { co
 /* ── local records: edits to Sheet vehicles live on the device until the Sheet is updated ── */
 function ensureLocal(v) {
   let l = S.local.find(x => x.id === v.id || normReg(x.reg) === normReg(v.reg));
-  if (!l) { l = { id: v.id, reg: v.reg, certs: [], fe: v.src === 'sheet' ? [] : clone(v.fe || []), fuel: [], maint: [], hidden: [], created: Date.now(), updated: Date.now() }; S.local.push(l); }
+  if (!l) { l = { id: v.id, reg: v.reg, certs: [], fe: v.src === 'sheet' ? [] : clone(v.fe || []), fuel: clone(v.fuel || []), maint: clone(v.maint || []), hidden: [], _ver: v._ver, created: Date.now(), updated: Date.now() }; S.local.push(l); }
   if (!l.fuel) l.fuel = []; if (!l.maint) l.maint = []; if (!l.certs) l.certs = []; if (!l.hidden) l.hidden = [];
   return l;
 }
@@ -1119,7 +1140,8 @@ function pgVehicle(id) {
     + '<button class="btn sm" onclick="showQR(\'' + esc(v.id) + '\')">QR code</button><button class="btn sm" onclick="printVehicleReport(\'' + esc(v.id) + '\')">PDF report</button>'
     + '<button class="btn sm wa" onclick="shareSummary([\'' + esc(v.id) + '\'])">WhatsApp</button><button class="btn sm" onclick="go(\'gate\');setTimeout(()=>gateShow(vById(\'' + esc(v.id) + '\')),50)">Gate check</button>'
     + (ed ? '<button class="btn sm red" onclick="deleteVehicles([\'' + esc(v.id) + '\'])">Delete</button>' : '') + '</div>';
-  if (v.edited && ed) h += '<div class="banner info"><span>✎</span><div class="grow">This vehicle comes from the Google Sheet and has changes saved only on this device. Copy them into the Sheet so other devices see them.</div><button class="btn sm" onclick="discardLocal(\'' + esc(v.id) + '\')">Discard device changes</button></div>';
+  if (v.edited && ed && REMOTE) h += '<div class="banner info"><span>⇡</span><div class="grow">Your latest changes to this vehicle are on their way to the server' + (navigator.onLine ? '' : ' and will be sent when this device is back online') + '.</div></div>';
+  else if (v.edited && ed) h += '<div class="banner info"><span>✎</span><div class="grow">This vehicle comes from the Google Sheet and has changes saved only on this device. Copy them into the Sheet so other devices see them.</div><button class="btn sm" onclick="discardLocal(\'' + esc(v.id) + '\')">Discard device changes</button></div>';
   h += '<div class="vhead"><div class="vphoto" style="' + (ph ? 'background-image:url(\'' + esc(ph) + '\')' : '') + '">' + (ph ? '' : (ed ? '<button class="btn" onclick="editVehicle(\'' + esc(v.id) + '\',\'photo\')">Add a photo</button>' : 'No photo')) + '</div>'
     + '<div class="card pad"><div class="row">' + plate(v.reg, 'l', v.type) + '<span class="grow"></span><div style="text-align:right"><div style="font-family:var(--fc);font-size:46px;font-weight:700;line-height:1" class="c-' + (sc === 100 ? 'ok' : st) + '">' + (sc ?? '—') + (sc != null ? '%' : '') + '</div><div class="small muted">compliance</div></div></div>'
     + '<div class="row" style="margin-top:10px">' + (sc === 100 ? '<span class="badge100">100% compliant</span>' : pill(st, st === 'exp' ? 'Has expired documents' : st === 'na' ? 'No documents on record' : BLABEL[st])) + '<span class="muted">' + esc([v.make, v.model, v.year].filter(Boolean).join(' ')) + '</span></div>'
@@ -1191,7 +1213,7 @@ function addLog(id, kind, pickVehicle) {
   openModal(kind === 'fuel' ? 'Add fuel fill' + (v ? ' — ' + fmtReg(v.reg) : '') : 'Add service record' + (v ? ' — ' + fmtReg(v.reg) : ''), body, '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="__save()">Save</button>');
 }
 function delLog(id, kind, lid) { const l = ensureLocal(vById(id)); l[kind] = l[kind].filter(x => x.id !== lid); saveLocal(); render(); }
-function discardLocal(id) { confirmBox('Discard device changes?', 'The vehicle will show exactly what the Google Sheet has. Fuel and service logs kept on this device are removed too.', 'Discard', () => { S.local = S.local.filter(x => x.id !== id); saveLocal(); render(); }, true); }
+function discardLocal(id) { confirmBox('Discard device changes?', 'The vehicle will show exactly what the ' + (REMOTE ? 'server' : 'Google Sheet') + ' has. Fuel and service logs kept only on this device are removed too.', 'Discard', () => { S.local = S.local.filter(x => x.id !== id); if (REMOTE) { S.outbox = S.outbox.filter(o => o.key !== 'v:' + id); LS.set('outbox', S.outbox); } saveLocal(); render(); }, true); }
 function copyText(t) { (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied', 'good')).catch(() => { prompt('Copy this:', t); }); }
 
 /* ── QR modal ── */
@@ -1227,7 +1249,7 @@ function editVehicle(id, tab) {
     + '<p class="small muted mt">Paste Google Drive links (shared as “Anyone with the link”) so the copy opens from the QR scan on any phone.</p></div>'
     + '<div data-p="f" class="hide"><div id="feRows"></div><button type="button" class="btn sm" onclick="addFERow()">Add extinguisher</button></div>'
     + '<div data-p="photo" class="hide form"><div class="full"><div id="phPrev" class="vphoto" style="min-height:180px;' + (photoOf(v) ? 'background-image:url(\'' + esc(photoOf(v)) + '\')' : '') + '">' + (photoOf(v) ? '' : 'No photo') + '</div></div>'
-    + fld('Take or choose a photo (front view)', '<input type="file" accept="image/*" capture="environment" onchange="pickPhoto(this,\'phPrev\',\'photo\')">', 'full', 'Saved small (about 40 KB) on this device. For photos every device sees, use a Drive link below.')
+    + fld('Take or choose a photo (front view)', '<input type="file" accept="image/*" capture="environment" onchange="pickPhoto(this,\'phPrev\',\'photo\')">', 'full', (REMOTE ? 'Uploaded to the FleetProof Drive folder when saved, so every device sees it.' : 'Saved small (about 40 KB) on this device. For photos every device sees, use a Drive link below.'))
     + fld('Or photo link (Google Drive)', inp('photoUrl', v.photoUrl, 'url'), 'full') + '<input type="hidden" name="photo" value="">'
     + fld('Last known location', inp('location', v.location, 'text', 'placeholder="e.g. Packing plant bay 3, or 17.70,83.21"'), 'full', '<a href="javascript:void 0" onclick="useGPS()">Use this phone’s location</a>')
     + '<div class="full"><button type="button" class="btn sm" onclick="$(\'[name=photo]\').value=\'__clear\';$(\'#phPrev\').style.backgroundImage=\'\';$(\'#phPrev\').textContent=\'Photo removed\'">Remove photo</button></div></div>'
@@ -1317,6 +1339,12 @@ function deleteVehicles(ids) {
   const regs = vs.map(v => fmtReg(v.reg));
   const msg = 'Delete ' + (vs.length === 1 ? regs[0] : vs.length + ' vehicles') + '? It won’t come back after a refresh or a Sheet reload.'
     + (fromSheet.length ? '<br><br><b>' + fromSheet.length + ' of these come from the Google Sheet.</b> They are hidden right away on this device. To remove them on every device, delete the row in the Sheet or set its Status to “Deleted”.' : '');
+  if (REMOTE) return confirmBox('Delete vehicle' + (vs.length > 1 ? 's' : ''), 'Delete ' + (vs.length === 1 ? regs[0] : vs.length + ' vehicles') + ' for everyone? The row stays in the Sheet marked “Deleted”, so it can be restored there by changing the Status back to Active.', 'Delete', () => {
+    const bl = new Set(LS.get('blocklist', []).map(normReg));
+    for (const v of vs) { const k = normReg(v.reg); bl.add(k); S.local = S.local.filter(l => normReg(l.reg) !== k); S.outbox = S.outbox.filter(o => o.key !== 'v:' + v.id); if (v.src !== 'device') queue('delete', 'x:' + k, { id: v.id, reg: fmtReg(v.reg), ver: v._ver || 0 }); }
+    LS.set('outbox', S.outbox); LS.set('blocklist', [...bl]); loadBlock(); LS.set('vehicles', S.local); rebuild(); S.pick.clear();
+    toast('Deleted ' + (vs.length === 1 ? regs[0] : vs.length + ' vehicles'), 'good'); go('fleet'); render();
+  }, true);
   confirmBox('Delete vehicle' + (vs.length > 1 ? 's' : ''), msg, 'Delete', () => {
     const keys = new Set(vs.map(v => normReg(v.reg)));
     S.local = S.local.filter(l => !keys.has(normReg(l.reg)));
@@ -1387,7 +1415,7 @@ function editDriver(id, presetName) {
     + fld('Department', '<input name="dept" list="dpl2" value="' + esc(d.dept) + '"><datalist id="dpl2">' + S.settings.depts.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist>') + fld('Site', '<select name="site">' + opt(sites(), d.site) + '</select>')
     + fld('Photo', '<input type="file" accept="image/*" capture="user" onchange="pickPhoto(this,\'dPrev\',\'photo\')"><input type="hidden" name="photo" value="">', 'full') + fld('Or photo link', inp('photoUrl', d.photoUrl, 'url'), 'full')
     + '<div class="full row"><button type="button" class="btn sm" onclick="aiScanForm(\'df\',\'licence\')">Read from licence photo</button></div></form>';
-  const del = id && (d.src === 'device' || d.src === 'both') ? '<button class="btn red" style="margin-right:auto" onclick="delDriver(\'' + esc(id) + '\')">Delete</button>' : '';
+  const del = id && (REMOTE || d.src === 'device' || d.src === 'both') ? '<button class="btn red" style="margin-right:auto" onclick="delDriver(\'' + esc(id) + '\')">Delete</button>' : '';
   openModal(id ? 'Edit driver' : 'Add driver', body, del + '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="saveDriver(' + !id + ')">' + (id ? 'Save changes' : 'Add driver') + '</button>');
 }
 function saveDriver(isNew) {
@@ -1397,7 +1425,7 @@ function saveDriver(isNew) {
   Object.assign(l, { name: f.name, phone: f.phone, lic: f.lic.toUpperCase(), cat: f.cat, issue: normDate(f.issue), expiry: normDate(f.expiry), dept: f.dept, site: f.site, photoUrl: driveImg(f.photoUrl), photo: f.photo || l.photo || d.photo || '' });
   saveDrivers(); closeModal(); toast(isNew ? f.name + ' added' : 'Driver saved', 'good'); render();
 }
-function delDriver(id) { confirmBox('Delete driver?', 'Vehicles assigned to this driver will show no driver.', 'Delete', () => { S.localDrivers = S.localDrivers.filter(x => x.id !== id); saveDrivers(); render(); }, true); }
+function delDriver(id) { confirmBox('Delete driver?', 'Vehicles assigned to this driver will show no driver.', 'Delete', () => { const d = S.drivers.find(x => x.id === id); S.localDrivers = S.localDrivers.filter(x => x.id !== id); if (REMOTE && d && d.src !== 'device') { S.outbox = S.outbox.filter(o => o.key !== 'd:' + id); queue('deleteDriver', 'y:' + id, { id, lic: d.lic }); S.sheet.drivers = S.sheet.drivers.filter(x => x.id !== id); } saveDrivers(); closeModal(); render(); }, true); }
 
 /* ════════════ Fire extinguisher register ════════════ */
 function pgFire() {
@@ -1540,7 +1568,8 @@ function gateShow(v, fromQR) {
 function logGate(e) {
   const now = new Date(); const t = iso(now) + 'T' + now.toTimeString().slice(0, 8);
   const key = e.reg + e.v; if (gateLast.key === key && Date.now() - gateLast.t < 20000) return; gateLast = { key, t: Date.now() };
-  S.gatelog.push({ t, dir: S.gdir || 'In', gate: S.settings.gateName, by: S.me ? S.me.u : 'scan', ...e });
+  const entry = { id: uid(), t, dir: S.gdir || 'In', gate: S.settings.gateName, by: S.me ? S.me.u : 'scan', ...e };
+  S.gatelog.push(entry); if (REMOTE) queue('gate', 'g:' + entry.id, entry);
   if (S.gatelog.length > 5000) S.gatelog = S.gatelog.slice(-5000);
   LS.set('gatelog', S.gatelog);
   const r = $('#gatereg'); if (r) r.outerHTML = gateReg();
@@ -1548,7 +1577,7 @@ function logGate(e) {
 function gateOverride() {
   openModal('Override gate block', fld('Reason (written to the register)', '<textarea id="ovr" placeholder="e.g. Renewal receipt seen, PUC test booked today"></textarea>'), '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn red" onclick="doOverride()">Allow entry</button>');
 }
-function doOverride() { const r = $('#ovr').value.trim(); if (!r) return toast('Write the reason', 'bad'); const last = S.gatelog[S.gatelog.length - 1]; if (last) { last.ov = true; last.why = (last.why ? last.why + '; ' : '') + 'OVERRIDE by ' + S.me.u + ': ' + r; LS.set('gatelog', S.gatelog); } closeModal(); toast('Entry allowed and recorded', 'good'); const gr = $('#gatereg'); if (gr) gr.outerHTML = gateReg(); }
+function doOverride() { const r = $('#ovr').value.trim(); if (!r) return toast('Write the reason', 'bad'); const last = S.gatelog[S.gatelog.length - 1]; if (last) { last.ov = true; last.why = (last.why ? last.why + '; ' : '') + 'OVERRIDE by ' + S.me.u + ': ' + r; LS.set('gatelog', S.gatelog); if (REMOTE && last.id) queue('gate', 'g:' + last.id, last); } closeModal(); toast('Entry allowed and recorded', 'good'); const gr = $('#gatereg'); if (gr) gr.outerHTML = gateReg(); }
 async function startCam() {
   const box = $('#cam'); if (!box) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { box.innerHTML = '<div class="pad">This browser can’t open the camera here. Camera needs the app to be opened over https. Type the registration instead.</div>'; return; }
@@ -1715,7 +1744,9 @@ function pgSettings() {
   const s = S.settings, sec = (t, d, b) => '<div class="card mb"><div class="hdr"><h3>' + t + '</h3></div><div class="pad">' + (d ? '<p class="small muted mb">' + d + '</p>' : '') + b + '</div></div>';
   const vu = sheetUrl('v'), hard = !!CONFIG.SHEET_VEHICLES_CSV;
   let h = '<form id="sf" onsubmit="return false">';
-  h += sec('Google Sheet', hard ? 'The Sheet link is built into this file (CONFIG at the top), so every device loads it automatically.' : 'Links saved here work on this device only. For phones that scan QR codes and for every other PC, put the same links in CONFIG at the top of the file — see Google Sheet setup.',
+  if (REMOTE) h += sec('Shared server', 'Everyone using this page reads and writes the same Google Sheet through the FleetProof server (Apps Script). Changes made on any device appear on the others within ' + s.refreshMin + ' minutes, or straight away with the refresh chip at the top.',
+    '<div class="form"><label class="chk"><input type="checkbox" name="autoRefresh" ' + (s.autoRefresh ? 'checked' : '') + '> Fetch other people’s changes automatically</label>' + fld('Every (minutes)', inp('refreshMin', s.refreshMin, 'number', 'min="1" max="120"')) + '</div><div class="row mt"><button class="btn pri" onclick="saveSettingsForm();flush();syncSheet()">Save and refresh now</button><span class="small muted">' + (S.sheet.at ? 'Last loaded ' + new Date(S.sheet.at).toLocaleString() + ' — ' + (S.sheet.vehicles || []).length + ' vehicles' : 'Not loaded yet') + (S.outbox.length ? ' · ' + S.outbox.length + ' change(s) waiting to send' : '') + '</span></div>' + (S.sync.state === 'bad' ? '<p class="small c-exp mt">' + esc(S.sync.msg) + '</p>' : ''));
+  else h += sec('Google Sheet', hard ? 'The Sheet link is built into this file (CONFIG at the top), so every device loads it automatically.' : 'Links saved here work on this device only. For phones that scan QR codes and for every other PC, put the same links in CONFIG at the top of the file — see Google Sheet setup.',
     '<div class="form">' + fld('Vehicles tab link', inp('sheetVehicles', CONFIG.SHEET_VEHICLES_CSV || s.sheetVehicles, 'url', hard ? 'readonly' : 'placeholder="https://docs.google.com/spreadsheets/d/…"'), 'full')
     + fld('Drivers tab link (optional)', inp('sheetDrivers', CONFIG.SHEET_DRIVERS_CSV || s.sheetDrivers, 'url', CONFIG.SHEET_DRIVERS_CSV ? 'readonly' : ''), 'full')
     + '<label class="chk"><input type="checkbox" name="autoRefresh" ' + (s.autoRefresh ? 'checked' : '') + '> Reload from the Sheet automatically</label>' + fld('Every (minutes)', inp('refreshMin', s.refreshMin, 'number', 'min="1" max="120"')) + '</div>'
@@ -1735,27 +1766,30 @@ function pgSettings() {
   h += sec('RTO / Vahan lookup', 'The government Vahan portal has no open API for apps, so by default “Fetch from RTO” copies the registration and opens Parivahan. If your company buys an RC-verification API, put its address here with {reg} where the number goes.',
     '<div class="form">' + fld('Lookup address', inp('rtoUrl', s.rtoUrl, 'url', 'placeholder="https://api.provider.com/rc?number={reg}"'), 'full') + fld('Request headers (JSON)', '<textarea name="rtoHeaders" placeholder=\'{"Authorization":"Bearer …"}\'>' + esc(s.rtoHeaders) + '</textarea>', 'full') + '</div>');
   h += sec('Report header', 'Logos and names printed on every PDF report.',
-    '<div class="form">' + fld('Left logo (My Home Group)', '<input type="file" accept="image/*" onchange="setLogo(this,\'logoLeft\')">', '', s.logoLeft ? '<img src="' + s.logoLeft + '" style="height:34px;margin-top:4px"> <a href="javascript:void 0" onclick="S.settings.logoLeft=\'\';saveSettings();render()">Remove</a>' : 'Text logo used')
-    + fld('Right logo (MAHA Cement)', '<input type="file" accept="image/*" onchange="setLogo(this,\'logoRight\')">', '', s.logoRight ? '<img src="' + s.logoRight + '" style="height:34px;margin-top:4px"> <a href="javascript:void 0" onclick="S.settings.logoRight=\'\';saveSettings();render()">Remove</a>' : 'Text logo used')
+    '<div class="form">' + fld('Left logo (My Home Group)', '<input type="file" accept="image/*" onchange="setLogo(this,\'logoLeft\')">', '', s.logoLeft ? '<img src="' + s.logoLeft + '" style="height:34px;margin-top:4px"> <a href="javascript:void 0" onclick="S.settings.logoLeft=\'\';saveShared();render()">Remove</a>' : 'Text logo used')
+    + fld('Right logo (MAHA Cement)', '<input type="file" accept="image/*" onchange="setLogo(this,\'logoRight\')">', '', s.logoRight ? '<img src="' + s.logoRight + '" style="height:34px;margin-top:4px"> <a href="javascript:void 0" onclick="S.settings.logoRight=\'\';saveShared();render()">Remove</a>' : 'Text logo used')
     + fld('Prepared by', inp('preparedBy', s.preparedBy)) + fld('Checked by', inp('checkedBy', s.checkedBy)) + fld('Approved by', inp('approvedBy', s.approvedBy)) + '</div>');
   h += '<div class="row end mb"><button class="btn pri" onclick="saveSettingsForm(true)">Save settings</button></div></form>';
-  h += sec('Users', 'Viewers can look but not change. Gate security sees the gate screen. Set a department to limit a person to that department’s vehicles.',
+  if (REMOTE) h += sec('Users', 'One list for every device. Viewers can look but not change. Gate security sees the gate screen. Set a department to limit a person to that department’s vehicles.', '<div id="userList"><p class="small muted">Loading users…</p></div><div class="row mt"><button class="btn" onclick="remoteEditUser()">Add user</button><button class="btn ghost" onclick="changePw()">Change my password</button></div>');
+  else h += sec('Users', 'Viewers can look but not change. Gate security sees the gate screen. Set a department to limit a person to that department’s vehicles.',
     '<div class="tw"><table class="t"><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Department</th><th></th></tr></thead><tbody>' + (S.users || []).map((u, i) => '<tr><td><b>' + esc(u.u) + '</b></td><td>' + esc(u.name || '') + '</td><td>' + ({ admin: 'Administrator', viewer: 'Viewer', gate: 'Gate security' })[u.role] + '</td><td>' + esc(u.dept || 'All') + '</td><td class="row">' + '<button class="btn sm" onclick="resetPw(' + i + ')">Set password</button>' + (u.u !== S.me.u ? '<button class="btn sm ghost" onclick="delUser(' + i + ')">Remove</button>' : '') + '</td></tr>').join('') + '</tbody></table></div><div class="row mt"><button class="btn" onclick="addUser()">Add user</button><button class="btn ghost" onclick="changePw()">Change my password</button></div>'
     + '<p class="small muted mt">Users live on each device. To give the same logins on another PC, use Backup below and restore it there.</p>');
   const bl = LS.get('blocklist', []);
   h += sec('Deleted vehicles', 'Vehicles you deleted stay hidden even if the Sheet still has them.', bl.length || CONFIG.BLOCKLIST.length ? '<div class="chips">' + bl.map(r => '<span class="chip">' + esc(fmtReg(r)) + ' <a href="javascript:void 0" onclick="unblock(\'' + esc(r) + '\')" style="margin-left:4px">Restore</a></span>').join('') + CONFIG.BLOCKLIST.map(r => '<span class="chip x">' + esc(fmtReg(r)) + ' (in file)</span>').join('') + '</div>' : '<p class="small">None.</p>');
-  h += sec('Backup, app & data', '', '<div class="row"><button class="btn" onclick="exportBackup()">Download backup</button><label class="btn">Restore backup<input type="file" accept=".json" hidden onchange="importBackup(this)"></label><button class="btn" onclick="installHelp()">Install as app</button><button class="btn ghost" onclick="loadDemo()">Load demo data</button>' + (S.local.some(v => v.demo) ? '<button class="btn ghost" onclick="clearDemo()">Remove demo data</button>' : '') + '<button class="btn ghost c-exp" onclick="resetDevice()">Erase this device</button></div>');
+  h += sec('Backup, app & data', '', '<div class="row"><button class="btn" onclick="exportBackup()">Download backup</button><label class="btn">Restore backup<input type="file" accept=".json" hidden onchange="importBackup(this)"></label><button class="btn" onclick="installHelp()">Install as app</button>' + (REMOTE ? '' : '<button class="btn ghost" onclick="loadDemo()">Load demo data</button>') + (S.local.some(v => v.demo) ? '<button class="btn ghost" onclick="clearDemo()">Remove demo data</button>' : '') + '<button class="btn ghost c-exp" onclick="resetDevice()">Erase this device</button></div>');
   return h;
 }
+pgSettings.after = () => { if (REMOTE) loadRemoteUsers(); };
 function saveSettingsForm(show) {
   const f = formData($('#sf')), s = S.settings, list = x => String(x || '').split(',').map(y => y.trim()).filter(Boolean);
   Object.assign(s, { sheetVehicles: f.sheetVehicles, sheetDrivers: f.sheetDrivers, autoRefresh: f.autoRefresh, refreshMin: Math.max(1, +f.refreshMin || 5), publicUrl: f.publicUrl, sites: list(f.sites), depts: list(f.depts), vtypes: list(f.vtypes), certTypes: list(f.certTypes),
     mgrPhone: f.mgrPhone, mgrEmail: f.mgrEmail, notify: f.notify, gateWarnDays: +f.gateWarnDays || 0, gateName: f.gateName, aiProvider: f.aiProvider, aiModel: f.aiModel, aiKey: f.aiKey, rtoUrl: f.rtoUrl, rtoHeaders: f.rtoHeaders, preparedBy: f.preparedBy, checkedBy: f.checkedBy, approvedBy: f.approvedBy });
   s.gateRequired = Object.keys(f).filter(k => k.startsWith('gr_') && f[k]).map(k => k.slice(3));
   if (s.site !== 'all' && !s.sites.includes(s.site)) s.site = 'all';
-  saveSettings(); startAutoRefresh(); if (show) { toast('Settings saved', 'good'); render(); }
+  saveShared(); startAutoRefresh(); if (show) { toast('Settings saved', 'good'); render(); }
 }
-async function setLogo(input, key) { const f = input.files[0]; if (!f) return; S.settings[key] = await shrinkImage(f, 360, .9); saveSettings(); render(); }
+function saveShared() { saveSettings(); if (REMOTE && can.edit()) queue('settings', 's', {}); }
+async function setLogo(input, key) { const f = input.files[0]; if (!f) return; S.settings[key] = await shrinkImage(f, 360, .9); saveShared(); render(); }
 function unblock(r) { LS.set('blocklist', LS.get('blocklist', []).filter(x => x !== r)); loadBlock(); rebuild(); render(); }
 function addUser() {
   openModal('Add user', '<form id="uf" class="form">' + fld('Username', inp('u', '', 'text', 'autocomplete="off"')) + fld('Full name', inp('name', '')) + fld('Role', '<select name="role">' + opt([['viewer', 'Viewer'], ['gate', 'Gate security'], ['admin', 'Administrator']]) + '</select>') + fld('Department (optional)', '<select name="dept">' + opt(S.settings.depts, '', 'All departments') + '</select>') + fld('Password', inp('p', '', 'password', 'autocomplete="new-password"'), 'full', 'At least 8 characters.') + '</form>',
@@ -1776,6 +1810,7 @@ function changePw(first) {
 }
 async function doChangePw() {
   const f = formData($('#cpf'));
+  if (REMOTE) { if (f.n.length < 8) return toast('Use at least 8 characters', 'bad'); if (f.n !== f.n2) return toast('The new passwords don’t match', 'bad'); try { await remoteChangePw(f); closeModal(); toast('Password changed', 'good'); render(); } catch (e) { toast(e.message, 'bad'); } return; }
   if (S.me.h !== await sha('fp|' + S.me.u + '|' + f.o)) return toast('Current password is wrong', 'bad');
   if (f.n.length < 8) return toast('Use at least 8 characters', 'bad'); if (f.n !== f.n2) return toast('The new passwords don’t match', 'bad');
   S.me.h = await sha('fp|' + S.me.u + '|' + f.n); S.me.mustChange = false; LS.set('users', S.users); closeModal(); toast('Password changed', 'good'); render();
@@ -1810,7 +1845,14 @@ function checkNotify() {
 function pgSetup() {
   const st = n => '<div style="font-family:var(--fc);font-size:30px;font-weight:700;color:var(--red);line-height:1;min-width:34px">' + n + '</div>';
   const step = (n, t, b) => '<li class="li" style="align-items:flex-start">' + st(n) + '<div class="what"><b>' + t + '</b><span style="font-size:14px;color:var(--ink2)">' + b + '</span></div></li>';
-  return '<div class="card mb"><div class="hdr"><h3>Make every device show the same fleet</h3></div><ul class="list">'
+  const srv = '<div class="card mb"><div class="hdr"><h3>' + (REMOTE ? 'Shared server — connected' : 'Let several people edit the same fleet') + '</h3></div><ul class="list">'
+    + step(1, 'Add the server to the Sheet', 'Open the Google Sheet → <b>Extensions → Apps Script</b>. Delete the sample code, paste all of <b>FleetProof_Server_Code.gs</b>, and press Save.')
+    + step(2, 'Run setup once', 'Pick <b>setup</b> in the function list and press <b>Run</b>. Allow the permissions (it needs the Sheet, and Drive for photos). It adds the tabs FleetProof needs and a hidden Users tab with <b>admin / Admin@VGU1</b>.')
+    + step(3, 'Publish it', '<b>Deploy → New deployment</b> → type <b>Web app</b>. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Deploy, and copy the Web app URL ending in <code>/exec</code>.')
+    + step(4, 'Connect the page', 'In <code>index.html</code> on GitHub, paste the URL into <code>SCRIPT_URL: \'…/exec\'</code> in CONFIG and commit. The Sheet links in CONFIG are no longer needed, and the Sheet can stay private.')
+    + step(5, 'Sign in and add people', 'Everyone signs in with the same users list (Settings → Users). Changes save to the Sheet for everyone; if the network drops, they wait on the device and send themselves later.')
+    + '</ul></div>';
+  return srv + '<div class="card mb"><div class="hdr"><h3>' + (REMOTE ? 'Sheet layout' : 'Read-only option: every device shows the same fleet') + '</h3></div><ul class="list">'
     + step(1, 'Create the Sheet', 'Make a Google Sheet with two tabs, <b>Vehicles</b> and <b>Drivers</b>. Download the templates below and paste them in, or export what you already have on this device. <div class="row" style="margin-top:8px"><button class="btn sm" onclick="tplVehicles()">Vehicles template</button><button class="btn sm" onclick="tplDrivers()">Drivers template</button>' + (fleet().length ? '<button class="btn sm" onclick="exportSheetCSV()">Export current fleet</button>' : '') + '</div>')
     + step(2, 'Share it', 'Share → General access → <b>Anyone with the link — Viewer</b>. This is what fixes the “Cannot reach Sheet” error. (File → Share → Publish to web → CSV also works.)')
     + step(3, 'Copy each tab’s link', 'Open the Vehicles tab and copy the address from the browser bar — it ends in <code>#gid=…</code>, which tells FleetProof which tab to read. Do the same for Drivers.')
@@ -1831,7 +1873,15 @@ async function renderPublic(qp) {
   const local = reg && S.fleet.find(x => normReg(x.reg) === normReg(reg));
   if (local) v = local;
   paintPublic(v, err || (!v ? 'Vehicle ' + esc(reg || '') + ' was not found.' : ''), local ? 'This device’s records' : v && v.fromQR ? 'Dates as printed on ' + fmtDate(v.qrAt) : '');
-  if (reg && sheetUrl('v') && !local) {
+  if (reg && REMOTE && !local) {
+    try {
+      const j = await api('public', { reg }, 25000);
+      if (j.found) { const vs = sheetToVehicles([j.hdr.map(String), j.row.map(x => x == null ? '' : String(x))]); const drs = j.dhdr ? sheetToDrivers([j.dhdr.map(String), j.drow.map(x => x == null ? '' : String(x))]) : []; S.sheet = { vehicles: vs, drivers: drs, at: Date.now() }; rebuild(); const mv = S.fleet[0]; if (mv) paintPublic(mv, '', 'Live from the fleet register · ' + new Date().toTimeString().slice(0, 5)); }
+      else if (j.inactive) paintPublic(null, esc(fmtReg(reg)) + ' is no longer an active fleet vehicle.', '');
+      else if (!v) paintPublic(null, 'Vehicle ' + esc(fmtReg(reg)) + ' is not in the fleet register.', '');
+    } catch (e) { /* stay on the data printed in the QR */ }
+  }
+  else if (reg && sheetUrl('v') && !local) {
     try {
       const vs = sheetToVehicles(await fetchCSV(sheetUrl('v'))); const sv = vs.find(x => normReg(x.reg) === normReg(reg));
       let drs = []; if (sheetUrl('d')) try { drs = sheetToDrivers(await fetchCSV(sheetUrl('d'))); } catch (e) {}
@@ -1985,20 +2035,269 @@ function clearDemo() { S.local = S.local.filter(v => !v.demo); S.localDrivers = 
 /* ════════════ Boot ════════════ */
 function startAutoRefresh() {
   if (refreshTimer) clearInterval(refreshTimer); refreshTimer = null;
-  if (S.settings.autoRefresh && (sheetUrl('v') || sheetUrl('d'))) refreshTimer = setInterval(() => { if (document.visibilityState === 'visible' && !new URLSearchParams(location.search).get('v')) syncSheet(true); }, Math.max(1, S.settings.refreshMin) * 60000);
+  if (S.settings.autoRefresh && linked()) refreshTimer = setInterval(() => { if (document.visibilityState === 'visible' && !new URLSearchParams(location.search).get('v') && (!REMOTE || S.me)) { if (REMOTE) flush(); syncSheet(true); } }, Math.max(1, S.settings.refreshMin) * 60000);
   // display boards also redraw every minute so day counts roll over at midnight
 }
 setInterval(() => { if (route().page === 'display' && S.me) renderDisplay(); }, 60000);
-function afterLogin() { snapshot(); checkNotify(); }
+function afterLogin() { snapshot(); checkNotify(); if (REMOTE && !S.sheet.at) syncSheet(); else if (REMOTE) { syncSheet(true); flush(); } }
 async function boot() {
   await ensureUsers(); restoreSession(); rebuild();
-  if (!sheetUrl('v') && !sheetUrl('d')) S.sync = { state: 'off', msg: 'Google Sheet not linked', at: null };
+  if (!linked()) S.sync = { state: 'off', msg: 'Google Sheet not linked', at: null };
   else if (S.sheet.at) S.sync = { state: 'ok', msg: 'Saved copy', at: S.sheet.at };
   render();
   const isPublic = new URLSearchParams(location.search).get('v') || new URLSearchParams(location.search).get('reg');
-  if (!isPublic) { if (sheetUrl('v') || sheetUrl('d')) syncSheet(true); if (S.me) afterLogin(); startAutoRefresh(); }
+  if (!isPublic) { if (linked() && (!REMOTE || S.me)) syncSheet(true).then(() => REMOTE && flush()); if (S.me) afterLogin(); startAutoRefresh(); }
   if ('serviceWorker' in navigator && /^https?:/.test(location.protocol) && !window.__noSW) navigator.serviceWorker.register('sw.js').catch(() => {});
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.__bip = e; });
+}
+
+/* ════════════ Shared server (Google Apps Script) ════════════
+   When CONFIG.SCRIPT_URL is set, every user reads and writes the same Sheet.
+   Changes go into an outbox first, so nothing is lost if the network drops;
+   the outbox is sent in order and retried until the server confirms. */
+const SHARED_KEYS = ['sites', 'depts', 'vtypes', 'certTypes', 'gateRequired', 'gateWarnDays', 'gateName', 'mgrPhone', 'mgrEmail', 'preparedBy', 'checkedBy', 'approvedBy', 'logoLeft', 'logoRight', 'refreshMin', 'autoRefresh', 'rtoUrl', 'rtoHeaders'];
+S.outbox = LS.get('outbox', []);
+S.hdr = LS.get('remoteHdr', { Vehicles: [], Drivers: [] });
+S.token = (LS.get('session', null) || {}).token || '';
+let flushing = false, flushTimer = null;
+
+async function api(action, data, timeoutMs) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), timeoutMs || 45000);
+  let r;
+  try {
+    r = await fetch(CONFIG.SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action, token: S.token }, data || {})), redirect: 'follow', signal: ctl.signal });
+  } catch (e) { const x = new Error(navigator.onLine ? 'Can’t reach the FleetProof server' : 'This device is offline'); x.code = 'net'; throw x; }
+  finally { clearTimeout(t); }
+  let j; try { j = await r.json(); } catch (e) { const x = new Error('The server sent something unexpected (status ' + r.status + '). Check SCRIPT_URL and that the web app is deployed for “Anyone”.'); x.code = 'net'; throw x; }
+  if (!j.ok) { const x = new Error(j.error || 'Server error'); x.code = j.code; x.current = j.current; throw x; }
+  return j;
+}
+
+/* ── read ── */
+function tabRows(t) { return (t || []).map(r => r.map(c => c == null ? '' : String(c))); }
+function remoteVehicles(tabs) {
+  const vs = sheetToVehicles(tabRows(tabs.Vehicles));
+  const logs = (name, map) => { const rows = tabRows(tabs[name]); if (rows.length < 2) return {}; const h = rows[0].map(hk); const ix = k => h.indexOf(k); const out = {};
+    rows.slice(1).forEach(r => { const reg = normReg(r[ix('regno')]); if (!reg) return; const o = { id: r[ix('id')] || uid() }; for (const [k, c] of Object.entries(map)) o[k] = ix(c) >= 0 ? r[ix(c)] : ''; if (o.date) o.date = normDate(o.date); if (o.nextDate) o.nextDate = normDate(o.nextDate); if (o.odo) o.odo = +o.odo || ''; (out[reg] = out[reg] || []).push(o); }); return out; };
+  const fuel = logs('FuelLog', { date: 'date', odo: 'odometer', litres: 'litres', amount: 'amount', station: 'station', by: 'addedby' });
+  const maint = logs('ServiceLog', { date: 'date', odo: 'odometer', kind: 'type', work: 'work', vendor: 'vendor', cost: 'cost', nextDate: 'nextservicedate', nextKm: 'nextservicekm', by: 'addedby' });
+  vs.forEach(v => { v.fuel = fuel[normReg(v.reg)] || []; v.maint = maint[normReg(v.reg)] || []; });
+  return vs;
+}
+async function syncRemote(quiet) {
+  if (!S.token) { S.sync = { state: 'bad', msg: 'Sign in to load the shared fleet', at: S.sheet.at }; paintSync(); return; }
+  S.sync = { state: 'busy', msg: 'Loading…', at: S.sheet.at }; paintSync();
+  try {
+    const j = await api('read');
+    const tabs = j.tabs;
+    S.hdr = { Vehicles: (tabs.Vehicles || [[]])[0].map(String), Drivers: (tabs.Drivers || [[]])[0].map(String) }; LS.set('remoteHdr', S.hdr);
+    S.sheet = { vehicles: remoteVehicles(tabs), drivers: sheetToDrivers(tabRows(tabs.Drivers)), at: Date.now(), src: 'server' };
+    LS.set('sheetCache', S.sheet);
+    // shared settings
+    const st = {}; tabRows(tabs.Settings).slice(1).forEach(r => { try { st[r[0]] = JSON.parse(r[1]); } catch (e) {} });
+    SHARED_KEYS.forEach(k => { if (st[k] !== undefined) S.settings[k] = st[k]; }); saveSettings();
+    // shared gate register and trend
+    const g = tabRows(tabs.GateLog); if (g.length) { const h = g[0].map(hk), ix = k => h.indexOf(k);
+      const pend = new Set(S.outbox.filter(o => o.op === 'gate').map(o => o.data.id));
+      S.gatelog = g.slice(1).map(r => ({ id: r[ix('id')], t: normDate(r[ix('date')]) + 'T' + (r[ix('time')] || '00:00:00'), gate: r[ix('gate')], dir: r[ix('direction')] === 'Exit' ? 'Out' : 'In', reg: r[ix('regno')], v: ({ Blocked: 'block', Overridden: 'block', 'Allowed (warning)': 'warn' })[r[ix('result')]] || 'allow', ov: r[ix('result')] === 'Overridden', why: r[ix('reasons')], drv: r[ix('driver')], by: r[ix('checkedby')] }))
+        .filter(x => !pend.has(x.id)).concat(S.gatelog.filter(x => pend.has(x.id))).sort((a, b) => a.t.localeCompare(b.t));
+      LS.set('gatelog', S.gatelog); }
+    const tr = tabRows(tabs.Trend); if (tr.length > 1) { const h = tr[0].map(hk), ix = k => h.indexOf(k);
+      const srv = tr.slice(1).map(r => { let d = {}; try { d = JSON.parse(r[ix('detail')] || '{}'); } catch (e) {} return Object.assign(d, { d: normDate(r[ix('date')]), score: +r[ix('score')], v: +r[ix('vehicles')], full: +r[ix('fullycompliant')], exp: +r[ix('expired')], due30: +r[ix('due30days')] }); }).filter(s => s.d);
+      const m = new Map(S.snaps.map(s => [s.d, s])); srv.forEach(s => m.set(s.d, s)); S.snaps = [...m.values()].sort((a, b) => a.d.localeCompare(b.d)); LS.set('snapshots', S.snaps); }
+    if (j.user && S.me) { Object.assign(S.me, j.user); saveSession(); }
+    // drop device copies the server now holds (unless a newer change is still waiting)
+    const waiting = new Set(S.outbox.map(o => o.key));
+    S.local = S.local.filter(l => waiting.has('v:' + l.id) || waiting.has('v:' + normReg(l.reg)) || l._qsig !== sig(l));
+    S.localDrivers = S.localDrivers.filter(d => waiting.has('d:' + d.id) || d._qsig !== sig(d));
+    LS.set('vehicles', S.local); LS.set('drivers', S.localDrivers);
+    const bl = LS.get('blocklist', []).filter(r => waiting.has('x:' + normReg(r))); LS.set('blocklist', bl); loadBlock();
+    S.sync = { state: 'ok', msg: S.sheet.vehicles.length + ' vehicles on the server', at: Date.now() };
+    rebuild(); snapshot();
+    if (!quiet) toast('Fleet loaded: ' + S.sheet.vehicles.length + ' vehicles', 'good');
+  } catch (e) {
+    if (e.code === 'auth') { S.sync = { state: 'bad', msg: e.message, at: S.sheet.at }; paintSync(); toast(e.message, 'bad'); logout(); return; }
+    S.sync = { state: 'bad', msg: e.message, at: S.sheet.at };
+    if (!quiet) toast('Couldn’t load the fleet: ' + e.message, 'bad');
+  }
+  paintSync(); render(quiet);
+}
+
+/* ── row builders: write into whatever column names the Sheet already uses ── */
+function colName(hdr, canon, aliases) {
+  const h = hdr.map(hk); const keys = [hk(canon), ...(aliases || [])];
+  for (const k of keys) { const i = h.indexOf(k); if (i >= 0) return hdr[i]; }
+  return canon;
+}
+const VA = (f) => VCOL[f] || [];
+function vehicleRow(v) {
+  const H = S.hdr.Vehicles || [], o = {}, put = (canon, field, val) => { o[colName(H, canon, field ? VA(field) : [])] = val == null ? '' : String(val); };
+  const d = driverOf(v), f = (v.fe || [])[0] || {}, ns = nextService(v) || {};
+  put('Reg No', 'reg', fmtReg(v.reg)); put('Type', 'type', v.type); put('Make', 'make', v.make); put('Model', 'model', v.model); put('Year', 'year', v.year);
+  put('Department', 'dept', v.dept); put('Site', 'site', v.site); put('Driver', 'driver', d ? (d.lic || d.name) : v.driver); put('Route', 'route', v.route);
+  put('Location', 'location', v.location); put('Status', 'status', v.status || 'Active'); put('Photo URL', 'photoUrl', v.photoUrl); put('Notes', 'notes', v.notes);
+  put('Odometer', 'odo', lastOdo(v) || v.odo || ''); put('Next Service Due', 'nextService', ns.date || ''); put('Next Service Km', 'nextServiceKm', ns.km || '');
+  put('FE Type', 'feType', f.type); put('FE Capacity', 'feCap', f.cap); put('FE Serial', 'feSerial', f.serial); put('FE Last Inspection', 'feLast', f.last); put('FE Next Due', 'feNext', f.next);
+  const cc = certCols(H);
+  const certCol = (t, part) => { const c = cc[t]; const i = c ? c[part] : -1; return i >= 0 ? H[i] : t + ({ n: ' No', e: ' Expiry', l: ' Link' })[part]; };
+  const types = new Set([...(v.certs || []).map(c => c.type), ...STD]);
+  for (const t of types) { const c = (v.certs || []).find(x => x.type === t) || {}; o[certCol(t, 'n')] = c.no || ''; o[certCol(t, 'e')] = c.expiry || ''; o[certCol(t, 'l')] = c.link || ''; }
+  o['ID'] = v.id;
+  o[colName(H, 'FleetProof Data', ['fleetproofdata'])] = JSON.stringify({ issue: Object.fromEntries((v.certs || []).filter(c => c.issue).map(c => [c.type, c.issue])), fe: (v.fe || []).slice(1), locAt: v.locAt || '' });
+  return o;
+}
+function driverRow(d) {
+  const H = S.hdr.Drivers || [], o = {}, put = (canon, field, val) => { o[colName(H, canon, field ? (DCOL[field] || []) : [])] = val == null ? '' : String(val); };
+  put('Name', 'name', d.name); put('Phone', 'phone', d.phone); put('Licence No', 'lic', d.lic); put('Category', 'cat', d.cat); put('Licence Expiry', 'expiry', d.expiry);
+  put('Issue Date', 'issue', d.issue); put('Department', 'dept', d.dept); put('Site', 'site', d.site); put('Photo URL', 'photoUrl', d.photoUrl); put('Status', null, d.status || 'Active');
+  o['ID'] = d.id; return o;
+}
+function regKeyName(H) { return colName(H || [], 'Reg No', VCOL.reg); }
+
+/* ── outbox ── */
+function sig(o) { const c = {}; for (const k in o) if (k[0] !== '_') c[k] = o[k]; return JSON.stringify(c); }
+function queue(op, key, data) {
+  S.outbox = S.outbox.filter(o => !(o.key === key && o.op === op && op !== 'gate-new'));
+  S.outbox.push({ op, key, data, at: Date.now() });
+  LS.set('outbox', S.outbox); paintSync(); scheduleFlush(300);
+}
+function queueDirty() {
+  if (!REMOTE) return;
+  for (const l of S.local) { const s = sig(l); if (l._qsig !== s) { l._qsig = s; queue('vehicle', 'v:' + l.id, { id: l.id }); } }
+  for (const d of S.localDrivers) { const s = sig(d); if (d._qsig !== s) { d._qsig = s; queue('driver', 'd:' + d.id, { id: d.id }); } }
+  LS.set('vehicles', S.local); LS.set('drivers', S.localDrivers);
+}
+function scheduleFlush(ms) { if (flushTimer) clearTimeout(flushTimer); flushTimer = setTimeout(flush, ms || 0); }
+window.addEventListener('online', () => scheduleFlush(500));
+async function flush() {
+  if (!REMOTE || flushing || !S.outbox.length || !S.token) return;
+  flushing = true; paintSync(); let done = 0;
+  try {
+    while (S.outbox.length) {
+      const o = S.outbox[0];
+      try { await sendOp(o); done++; S.outbox.shift(); LS.set('outbox', S.outbox); paintSync(); }
+      catch (e) {
+        if (e.code === 'net') { scheduleFlush(30000); break; }
+        if (e.code === 'auth') { toast(e.message, 'bad'); break; }
+        // conflict or refusal: drop this change, keep the server's version
+        S.outbox.shift(); LS.set('outbox', S.outbox);
+        const k = o.key.slice(2);
+        if (o.op === 'vehicle') { S.local = S.local.filter(l => l.id !== k); LS.set('vehicles', S.local); }
+        if (o.op === 'driver') { S.localDrivers = S.localDrivers.filter(d => d.id !== k); LS.set('drivers', S.localDrivers); }
+        openModal(e.code === 'conflict' ? 'Not saved — someone else changed it first' : 'Not saved', '<p>' + esc(describeOp(o)) + '</p><p class="mt">' + esc(e.message) + '</p><p class="mt small muted">Your change was set aside and the latest version from the server is shown. Open it again and redo the change if it’s still needed.</p>', '<button class="btn pri" onclick="closeModal()">OK</button>');
+        done++;
+      }
+    }
+  } finally { flushing = false; paintSync(); }
+  if (done) await syncRemote(true);
+}
+function describeOp(o) {
+  if (o.op === 'vehicle') { const v = vById(o.data.id) || S.local.find(l => l.id === o.data.id); return 'Changes to ' + (v ? fmtReg(v.reg) : 'a vehicle'); }
+  if (o.op === 'driver') { const d = S.localDrivers.find(x => x.id === o.data.id); return 'Changes to driver ' + (d ? d.name : ''); }
+  if (o.op === 'delete') return 'Deleting ' + fmtReg(o.data.reg);
+  return o.op;
+}
+async function uploadIfData(dataUrl, name) {
+  if (!dataUrl || !/^data:/.test(dataUrl)) return null;
+  const [meta, b64] = dataUrl.split(','); const mime = (meta.match(/data:([^;]+)/) || [])[1] || 'image/jpeg';
+  return (await api('upload', { name, mime, data: b64 }, 90000)).url;
+}
+async function sendOp(o) {
+  const d = o.data;
+  if (o.op === 'vehicle') {
+    const l = S.local.find(x => x.id === d.id); if (!l) return;
+    if (/^data:/.test(l.photo || '')) { l.photoUrl = await uploadIfData(l.photo, 'vehicle_' + normReg(l.reg) + '_' + Date.now() + '.jpg'); l.photo = ''; l._qsig = sig(l); LS.set('vehicles', S.local); rebuild(); }
+    const v = vById(d.id) || S.fleet.find(x => normReg(x.reg) === normReg(l.reg)) || l;
+    const base = S.sheet.vehicles.find(x => x.id === l.id || normReg(x.reg) === normReg(l.reg));
+    const H = S.hdr.Vehicles;
+    const row = vehicleRow(v), baseRow = base ? vehicleRow(base) : null;
+    const fIds = new Set((base && base.fuel || []).map(x => x.id)), mIds = new Set((base && base.maint || []).map(x => x.id));
+    const vf = v.fuel || [], vm = v.maint || [];
+    const fuelRow = x => ({ 'ID': x.id, 'Reg No': fmtReg(v.reg), 'Date': x.date, 'Odometer': x.odo, 'Litres': x.litres, 'Amount': x.amount, 'Station': x.station });
+    const maintRow = x => ({ 'ID': x.id, 'Reg No': fmtReg(v.reg), 'Date': x.date, 'Odometer': x.odo, 'Type': x.kind, 'Work': x.work, 'Vendor': x.vendor, 'Cost': x.cost, 'Next Service Date': x.nextDate, 'Next Service Km': x.nextKm });
+    // send only the columns this user changed, so two people editing different documents don't clash
+    let diff = row;
+    if (baseRow) { diff = {}; for (const k of Object.keys(row)) if (String(row[k]) !== String(baseRow[k] ?? '')) diff[k] = row[k]; if (!Object.keys(diff).length) diff = null; }
+    const payload = {
+      keys: [['ID', l.id], [regKeyName(H), fmtReg(l.reg)]], isNew: !base && !l._pushed, ver: Math.max(base ? base._ver || 0 : 0, l._srvVer || 0),
+      row: diff,
+      addFuel: vf.filter(x => !fIds.has(x.id)).map(fuelRow), delFuel: [...fIds].filter(id => !vf.some(x => x.id === id)),
+      addMaint: vm.filter(x => !mIds.has(x.id)).map(maintRow), delMaint: [...mIds].filter(id => !vm.some(x => x.id === id))
+    };
+    let r;
+    try { r = await api('saveVehicle', payload); }
+    catch (e) {
+      // someone saved this vehicle meanwhile: retry if they didn't touch the same columns
+      if (e.code !== 'conflict' || !e.current || !baseRow || !diff) throw e;
+      const cur = e.current, clash = Object.keys(diff).filter(k => k !== 'FleetProof Data' && cur[k] !== undefined && String(cur[k]) !== String(baseRow[k] ?? '') && String(cur[k]) !== String(diff[k]));
+      if (clash.length) { e.message = 'Someone else changed ' + clash.join(', ') + ' on ' + fmtReg(v.reg) + ' after you opened it.'; throw e; }
+      payload.ver = +cur.Updated || +cur.updated || Date.now(); r = await api('saveVehicle', payload);
+    }
+    if (r && r.updated) { l._srvVer = r.updated; l._pushed = true; if (base) base._ver = r.updated; LS.set('vehicles', S.local); }
+    return r;
+  }
+  if (o.op === 'driver') {
+    const dd = S.localDrivers.find(x => x.id === d.id); if (!dd) return;
+    if (/^data:/.test(dd.photo || '')) { dd.photoUrl = await uploadIfData(dd.photo, 'driver_' + (normReg(dd.lic) || hk(dd.name)) + '.jpg'); dd.photo = ''; dd._qsig = sig(dd); LS.set('drivers', S.localDrivers); rebuild(); }
+    const merged = S.drivers.find(x => drvKey(x) === drvKey(dd)) || dd;
+    const base = (S.sheet.drivers || []).find(x => x.id === dd.id || drvKey(x) === drvKey(dd));
+    const r = await api('upsert', { tab: 'Drivers', keys: [['ID', dd.id], [colName(S.hdr.Drivers, 'Licence No', DCOL.lic), dd.lic], [colName(S.hdr.Drivers, 'Name', DCOL.name), dd.lic ? '' : dd.name]], row: driverRow(Object.assign({}, merged, { id: base ? base.id : dd.id })), isNew: !base, ver: dd._ver != null ? dd._ver : (base ? base._ver || 0 : 0) });
+    if (r.updated) dd._ver = r.updated;
+    return;
+  }
+  if (o.op === 'delete') return api('upsert', { tab: 'Vehicles', keys: [['ID', d.id], [regKeyName(S.hdr.Vehicles), d.reg]], row: { [colName(S.hdr.Vehicles, 'Status', VCOL.status)]: 'Deleted' }, isNew: false, ver: d.ver });
+  if (o.op === 'deleteDriver') return api('upsert', { tab: 'Drivers', keys: [['ID', d.id], [colName(S.hdr.Drivers, 'Licence No', DCOL.lic), d.lic]], row: { Status: 'Deleted' }, isNew: false, ver: null });
+  if (o.op === 'gate') { const g = d; return api('upsert', { tab: 'GateLog', keys: [['ID', g.id]], isNew: true, ver: null, row: { 'ID': g.id, 'Date': g.t.slice(0, 10), 'Time': g.t.slice(11, 19), 'Gate': g.gate, 'Direction': g.dir === 'Out' ? 'Exit' : 'Entry', 'Reg No': g.reg, 'Result': g.v === 'block' ? (g.ov ? 'Overridden' : 'Blocked') : g.v === 'warn' ? 'Allowed (warning)' : 'Allowed', 'Reasons': g.why || '', 'Driver': g.drv || '', 'Checked By': g.by } }); }
+  if (o.op === 'trend') { const s = d; return api('upsert', { tab: 'Trend', keys: [['Date', s.d]], isNew: true, ver: null, row: { 'Date': s.d, 'Score': s.score, 'Vehicles': s.v, 'Fully Compliant': s.full, 'Expired': s.exp, 'Due 30 Days': s.due30, 'Detail': JSON.stringify({ dept: s.dept, site: s.site, et: s.et }) } }); }
+  if (o.op === 'settings') {
+    const st = {}; for (const k of SHARED_KEYS) st[k] = S.settings[k];
+    for (const k of ['logoLeft', 'logoRight']) if (/^data:/.test(st[k] || '')) { st[k] = await uploadIfData(st[k], k + '.png'); S.settings[k] = st[k]; saveSettings(); }
+    return api('saveSettings', { settings: st });
+  }
+}
+
+/* ── sign-in against the server ── */
+function saveSession() { LS.set('session', { u: S.me.u, token: S.token, user: { u: S.me.u, name: S.me.name, role: S.me.role, dept: S.me.dept, mustChange: S.me.mustChange }, h: S.me.h }); }
+async function remoteLogin(u, p) {
+  u = String(u).toLowerCase().trim(); const h = await sha('fp|' + u + '|' + p);
+  try {
+    const j = await api('login', { u, h }, 30000);
+    S.token = j.token; S.me = Object.assign({ h }, j.user); saveSession(); LS.set('session-offline', { user: j.user, h, token: j.token }); return true;
+  } catch (e) {
+    if (e.code === 'net') { // offline: allow the last user who signed in on this device
+      const s = LS.get('session-offline', null);
+      if (s && s.user.u === u && s.h === h) { S.token = s.token; S.me = Object.assign({ h }, s.user); toast('Offline — showing the last loaded fleet. Changes are sent when the network is back.'); return true; }
+      throw e;
+    }
+    return false;
+  }
+}
+
+/* ── user management on the server ── */
+async function loadRemoteUsers() {
+  const el = $('#userList'); if (!el) return;
+  try {
+    const j = await api('users');
+    el.innerHTML = '<div class="tw"><table class="t"><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Department</th><th></th></tr></thead><tbody>' + j.users.map(u => '<tr><td><b>' + esc(u.u) + '</b></td><td>' + esc(u.name || '') + '</td><td>' + ({ admin: 'Administrator', viewer: 'Viewer', gate: 'Gate security' })[u.role] + '</td><td>' + esc(u.dept || 'All') + '</td><td class="row"><button class="btn sm" onclick=\'remoteEditUser(' + JSON.stringify(u).replace(/'/g, '&#39;') + ')\'>Edit</button>' + (u.u !== S.me.u ? '<button class="btn sm ghost" onclick="remoteDelUser(\'' + esc(u.u) + '\')">Remove</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+  } catch (e) { el.innerHTML = '<p class="small c-exp">' + esc(e.message) + '</p>'; }
+}
+function remoteEditUser(u) {
+  const isNew = !u; u = u || { u: '', name: '', role: 'viewer', dept: '' };
+  openModal(isNew ? 'Add user' : 'Edit ' + u.u, '<form id="uf" class="form">' + fld('Username', inp('u', u.u, 'text', 'autocomplete="off" ' + (isNew ? '' : 'readonly'))) + fld('Full name', inp('name', u.name)) + fld('Role', '<select name="role">' + opt([['viewer', 'Viewer'], ['gate', 'Gate security'], ['admin', 'Administrator']], u.role) + '</select>') + fld('Department (optional)', '<select name="dept">' + opt(S.settings.depts, u.dept, 'All departments') + '</select>')
+    + fld(isNew ? 'Password' : 'New password (leave empty to keep)', inp('p', '', 'password', 'autocomplete="new-password"'), 'full', 'At least 8 characters. They’ll be asked to change it at first sign-in.') + '</form>',
+    '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="remoteSaveUser(' + isNew + ')">' + (isNew ? 'Add user' : 'Save') + '</button>');
+}
+async function remoteSaveUser(isNew) {
+  const f = formData($('#uf')); const u = f.u.toLowerCase().replace(/\s/g, '');
+  if (!u) return toast('Enter a username', 'bad'); if ((isNew || f.p) && f.p.length < 8) return toast('Use at least 8 characters', 'bad');
+  try { await api('saveUser', { isNew, u, name: f.name, role: f.role, dept: f.dept, h: f.p ? await sha('fp|' + u + '|' + f.p) : '', mustChange: !!f.p }); closeModal(); toast(isNew ? 'User added' : 'User saved', 'good'); loadRemoteUsers(); }
+  catch (e) { toast(e.message, 'bad'); }
+}
+function remoteDelUser(u) { confirmBox('Remove ' + u + '?', 'They won’t be able to sign in on any device.', 'Remove', async () => { try { await api('delUser', { u }); toast('Removed', 'good'); loadRemoteUsers(); } catch (e) { toast(e.message, 'bad'); } }, true); }
+async function remoteChangePw(f) {
+  const old = await sha('fp|' + S.me.u + '|' + f.o);
+  await api('changePw', { old, h: await sha('fp|' + S.me.u + '|' + f.n) });
+  S.me.h = await sha('fp|' + S.me.u + '|' + f.n); S.me.mustChange = false; saveSession();
 }
 
 boot();
